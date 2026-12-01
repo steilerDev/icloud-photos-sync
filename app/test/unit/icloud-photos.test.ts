@@ -208,6 +208,76 @@ describe(`Setup iCloud Photos`, () => {
             expect(warning.messages).toEqual(messages);
         });
 
+        test(`Indexing failed for an index not in use emits warning`, async () => {
+            const warningEvent = mockedEventManager.spyOnEvent(iCPSEventRuntimeWarning.INDEXING_IN_PROGRESS);
+            photos.performQuery = jest.fn<typeof photos.performQuery>()
+                .mockResolvedValue([{
+                    fields: {
+                        state: {value: `FAILED`},
+                        progress: {value: 100},
+                        error: {value: `CKCloudDBException:No index with requested name: CPLContainerRelationNotHiddenOrDeletedByAddedDate`},
+                    },
+                }]);
+
+            await expect(photos.checkIndexingStatusForZone(zone)).resolves.toBeUndefined();
+
+            expect(photos.performQuery).toHaveBeenCalledWith(zone, `CheckIndexingState`);
+            expect(photos.indexingInProgress).toBe(true);
+            expect(warningEvent).toHaveBeenCalledTimes(1);
+            const warning = warningEvent.mock.calls[0][0] as iCPSError;
+            expect(warning.code).toEqual(ICLOUD_PHOTOS_ERR.INDEXING_FAILED_UNUSED_INDEX.code);
+            expect(warning.messages).toEqual([`zone: ${zone}`, `index: CPLContainerRelationNotHiddenOrDeletedByAddedDate`]);
+        });
+
+        test.each([
+            {desc: `photo records`, index: `CPLContainerRelationLiveByPosition`},
+            {desc: `album records`, index: `CPLAlbumByPositionLive`},
+            {desc: `all photos`, index: `CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted`},
+            {desc: `hidden photos`, index: `CPLAssetAndMasterHiddenByAssetDate`},
+            {desc: `all photos count`, index: `CPLAssetByAssetDateWithoutHiddenOrDeleted`},
+            {desc: `hidden photos count`, index: `CPLAssetHiddenByAssetDate`},
+            {desc: `album count`, index: `CPLContainerRelationNotDeletedByAssetDate`},
+            {desc: `album count with album id`, index: `CPLContainerRelationNotDeletedByAssetDate:some-album-id`},
+        ])(`Indexing failed for an index in use ($desc) fails`, async ({index}) => {
+            const warningEvent = mockedEventManager.spyOnEvent(iCPSEventRuntimeWarning.INDEXING_IN_PROGRESS);
+            const error = `CKCloudDBException:No index with requested name: ${index}`;
+            photos.performQuery = jest.fn<typeof photos.performQuery>()
+                .mockResolvedValue([{
+                    fields: {
+                        state: {value: `FAILED`},
+                        error: {value: error},
+                    },
+                }]);
+
+            await expect(photos.checkIndexingStatusForZone(zone)).rejects.toMatchObject({
+                code: ICLOUD_PHOTOS_ERR.INDEXING_FAILED.code,
+                messages: [`zone: ${zone}`, `error: ${error}`],
+            });
+
+            expect(photos.indexingInProgress).toBe(false);
+            expect(warningEvent).not.toHaveBeenCalled();
+        });
+
+        test.each([
+            {desc: `without error`, fields: {}, messages: [`zone: ${zone}`]},
+            {desc: `with an error not naming an index`, fields: {error: {value: `CKCloudDBException:Something else`}}, messages: [`zone: ${zone}`, `error: CKCloudDBException:Something else`]},
+        ])(`Indexing failed $desc fails`, async ({fields, messages}) => {
+            photos.performQuery = jest.fn<typeof photos.performQuery>()
+                .mockResolvedValue([{
+                    fields: {
+                        state: {value: `FAILED`},
+                        ...fields,
+                    },
+                }]);
+
+            await expect(photos.checkIndexingStatusForZone(zone)).rejects.toMatchObject({
+                code: ICLOUD_PHOTOS_ERR.INDEXING_FAILED.code,
+                messages,
+            });
+
+            expect(photos.indexingInProgress).toBe(false);
+        });
+
         test(`Unknown status`, async () => {
             photos.performQuery = jest.fn<typeof photos.performQuery>()
                 .mockResolvedValue([{

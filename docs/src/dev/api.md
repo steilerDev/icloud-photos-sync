@@ -398,7 +398,7 @@ Each record looks like this:
 
 | `recordType` | Filters | Returns |
 |---|---|---|
-| `CheckIndexingState` | none | One record with `state` (`RUNNING` or `FINISHED`) and, while running, `progress` |
+| `CheckIndexingState` | none | One record with `state` (`RUNNING`, `FINISHED` or `FAILED`), `progress` and, if failed, `error` |
 | `HyperionIndexCountLookup` | `indexCountID` | One record with `itemCount` |
 | `CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted` | `startRank`, `direction` | "All photos": a `CPLAsset` and a `CPLMaster` per position |
 | `CPLAssetAndMasterHiddenByAssetDate` | `startRank`, `direction` | Hidden photos: a `CPLAsset` and a `CPLMaster` per position |
@@ -415,9 +415,21 @@ Each record looks like this:
 
 ### Indexing state
 
-Before a sync, a `CheckIndexingState` query runs against the primary zone and, if available, the shared library zone. The record carries `state` (`RUNNING` or `FINISHED`), `progress` (`INT64`, 0–100) and `indexJobId` (a UUID). While Apple is indexing (e.g. after enabling iCloud Photos), the state is `RUNNING`.
+Before a sync, a `CheckIndexingState` query runs against the primary zone and, if available, the shared library zone. The record carries `state` (`RUNNING`, `FINISHED` or `FAILED`), `progress` (`INT64`, 0–100), `indexJobId` (a UUID) and, for a failed job, `error` (`STRING`). While Apple is indexing (e.g. after enabling iCloud Photos), the state is `RUNNING`.
 
-A `RUNNING` state does not block the sync: the application emits an `INDEXING_IN_PROGRESS` runtime warning and continues, but defers the deletion of local assets that are missing from the remote state (assets replaced by a changed version are still replaced). A sync that reads `FINISHED` performs the deferred deletions. Only a missing or unknown state fails the setup.
+A `RUNNING` state does not block the sync: the application emits an `INDEXING_IN_PROGRESS` runtime warning and continues, but defers the deletion of local assets that are missing from the remote state (assets replaced by a changed version are still replaced). A sync that reads `FINISHED` performs the deferred deletions.
+
+A `FAILED` state is handled by the index named in `error`. The application keeps the list of indexes it queries in `INDEXES_IN_USE` (`query-builder.ts`): the query record types above (except the two lookups) and the index count IDs (without the `:<album record name>` suffix).
+
+- If the failed index is not in that list, the state is treated like `RUNNING`: an `INDEXING_FAILED_UNUSED_INDEX` warning is emitted (on the `INDEXING_IN_PROGRESS` event), and local deletions are deferred.
+- If the failed index is in that list, or `error` names no index, the setup fails with `ICLOUD_PHOTOS_INDEXING_FAILED`.
+
+A missing or any other unknown state fails the setup as well.
+
+**Failed indexing jobs** (observed 2026-11-28 and 2026-12-01 in two user error reports, both on 5.0.2, one of them on an account with Advanced Data Protection):
+
+- The primary zone reported `state: FAILED`, `progress: 100` and `error: CKCloudDBException:No index with requested name: CPLContainerRelationNotHiddenOrDeletedByAddedDate`, with a new `indexJobId` each time.
+- The application never queries `CPLContainerRelationNotHiddenOrDeletedByAddedDate`. In one install, the failing check was the one before a sync retry, so an earlier check in the same run most likely passed.
 
 **Stale indexing jobs** (observed 2026-10-10 to 2026-10-15 on the test, prod and several user accounts):
 
@@ -685,6 +697,10 @@ Apple changed the authentication flow of icloud.com with iOS 26.4 (and a second 
 - **`CheckIndexingState` reports stale jobs as `RUNNING` with progress `0`**, alternating with `FINISHED` between requests, while all records are available. The application no longer refuses to sync while indexing is running. It emits a warning and defers local asset deletions instead ([Indexing state](#indexing-state)).
 - **Locked accounts are identified by service error `-20209`** on `signin/complete` and reported as `AUTH_ACCOUNT_LOCKED` instead of `AUTH_FORBIDDEN` ([Signin](#signin)).
 
+## Changes observed in November 2026
+
+- **`CheckIndexingState` reports `FAILED`** with an `error` naming a missing index that the application does not use (`CPLContainerRelationNotHiddenOrDeletedByAddedDate`). The application treats a failed job for an unused index like a running one, and fails only if an index it uses is affected ([Indexing state](#indexing-state)).
+
 ## Open questions
 
 - **`referenceChecksum`**: its meaning is unknown.
@@ -694,7 +710,7 @@ Apple changed the authentication flow of icloud.com with iOS 26.4 (and a second 
 - **Shared library albums**: album queries only return primary zone assets. It is unknown whether shared library assets in albums can be queried.
 - **Live Photos**: the video part (`resOriginalVidComplRes`) is not downloaded.
 - **Shared albums**: whether `rootctag`/`albumctag` support incremental changes, the maximum `webgetassets` range, whether comments and likes are reachable, and how shared albums behave on accounts with Advanced Data Protection (which according to Apple does not cover shared albums). See [Shared albums](#shared-albums).
-- **Indexing state**: whether a `RUNNING` state with progress above `0` (an actual indexing job) still means that records are missing, and why stale jobs appear since October 2026 (see [Indexing state](#indexing-state)).
+- **Indexing state**: whether a `RUNNING` state with progress above `0` (an actual indexing job) still means that records are missing, why stale jobs appear since October 2026, and whether records are complete while a job reports `FAILED` for an unused index, as observed since November 2026 (see [Indexing state](#indexing-state)).
 - **`signin/init` 400 with service error `-900007`**: what the code means (a transient backend problem, or throttling of the account or client IP), and whether an immediate retry succeeds (see [Signin](#signin)).
 - **`requestPCS` 412 "User has not disabled iCloud DRS."**: why `accountLogin` asks for PCS on such an account, and whether the account needs an action (see [requestPCS](#requestpcs)).
 - **Checksums** of multi-GB files, ADP accounts and the shared library zone have not been verified (see [File checksum](#file-checksum)).
