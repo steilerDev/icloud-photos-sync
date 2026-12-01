@@ -142,7 +142,7 @@ export class SyncEngine {
             uniqueAssetQueue = SyncEngineHelper.deferAssetDeletions(uniqueAssetQueue);
             const deferredCount = deletionCount - uniqueAssetQueue[0].length;
             if (deferredCount > 0) {
-                Resources.logger(this).warn(`iCloud reports indexing in progress, deferring deletion of ${deferredCount} local assets until indexing has finished`);
+                Resources.logger(this).warn(`iCloud reports incomplete indexing, deferring deletion of ${deferredCount} local assets until indexing has finished`);
             }
         }
 

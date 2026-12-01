@@ -218,7 +218,7 @@ export const iCPSEventRuntimeWarning = {
      */
     TRUSTED_PHONE_NUMBERS_ERROR: `warn-trusted_phone_numbers_error`,
     /**
-     * Emitted when iCloud reports that indexing of a zone is still running - provides the iCPSError (including zone and progress) as argument
+     * Emitted when iCloud reports that indexing of a zone is still running, or failed for an index this application does not use - provides the iCPSError (including zone and progress or failed index) as argument
      */
     INDEXING_IN_PROGRESS: `warn-indexing_in_progress`,
     /**

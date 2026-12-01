@@ -72,11 +72,21 @@ Search the log file for a `RuntimeWarning` of the format `Error while writing al
 
 Printed as `Warning: ICLOUD_PHOTOS_INDEXING_IN_PROGRESS: iCloud reports indexing in progress, continuing sync without deleting local assets (zone: ${zone}, progress ${progress})`, if iCloud reports that the library (`PrimarySync`) or the shared library (`SharedSync-*`) is still being indexed.
 
-The sync continues, but local assets are not deleted. While iCloud is indexing, assets that are not indexed yet might be missing from the remote state. Deleting every local asset that is missing remotely could therefore remove assets that still exist in iCloud. Instead, those assets are kept, and the log contains `iCloud reports indexing in progress, deferring deletion of ${number} local assets until indexing has finished`. They are deleted by the first sync after iCloud reports indexing as finished. New and changed assets, as well as albums, are synced as usual.
+The sync continues, but local assets are not deleted. While iCloud is indexing, assets that are not indexed yet might be missing from the remote state. Deleting every local asset that is missing remotely could therefore remove assets that still exist in iCloud. Instead, those assets are kept, and the log contains `iCloud reports incomplete indexing, deferring deletion of ${number} local assets until indexing has finished`. They are deleted by the first sync after iCloud reports indexing as finished. New and changed assets, as well as albums, are synced as usual.
 
 Since October 2026, iCloud reports indexing jobs as running with a progress of `0`, even though all assets are available, and the reported state changes between requests. Deletions are therefore only delayed until a sync sees the finished state. Earlier versions of this application refused to sync in that case (`Indexing in progress, try again later`).
 
 Search the log file for a `RuntimeWarning` of the format `ICLOUD_PHOTOS_INDEXING_IN_PROGRESS: ...`.
+
+### Indexing failed for an unused index
+
+Printed as `Warning: ICLOUD_PHOTOS_INDEXING_FAILED_UNUSED_INDEX: iCloud reports a failed indexing job for an index this application does not use, continuing sync without deleting local assets (zone: ${zone}, index: ${index})`, if iCloud reports a failed indexing job for an index that this application does not query.
+
+Since November 2026, iCloud reports failed indexing jobs for an index that is missing on Apple's side (e.g. `CPLContainerRelationNotHiddenOrDeletedByAddedDate`). The sync continues and treats the library like one that is still being indexed: local assets missing from the remote state are kept until a sync sees the finished state (see [Indexing in progress](#indexing-in-progress)).
+
+If the failed indexing job affects an index this application queries, the sync fails with `ICLOUD_PHOTOS_INDEXING_FAILED`, because the remote state cannot be trusted. This can only be resolved by Apple. Earlier versions of this application failed for every failed indexing job, with `ICLOUD_PHOTOS_INDEXING_STATE_UNKNOWN` (`indexing state: FAILED`).
+
+Search the log file for a `RuntimeWarning` of the format `ICLOUD_PHOTOS_INDEXING_FAILED_UNUSED_INDEX: ...`.
 
 ### Detected error during sync
 

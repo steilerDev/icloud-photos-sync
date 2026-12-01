@@ -144,6 +144,7 @@ export class iCloudPhotos {
     /**
      * Checking indexing state of all available zones of the photos service
      * A running indexing job does not block the sync, since iCloud reports stale jobs as running while all records are available - instead `indexingInProgress` is set, so that local deletions can be deferred
+     * A failed indexing job is treated the same way, as long as the failed index is not used by this application
      * @emits iCPSEventPhotos.READY - If the indexing state could be read
      * @emits iCPSEventPhotos.ERROR - If the indexing state is unavailable or unknown - The iCPSError is provided as argument
      * Will emit READY, or ERROR
@@ -167,8 +168,8 @@ export class iCloudPhotos {
      * Checks the indexing status of a given zone.
      * @param zone - The zone to check
      * @returns If indexing is finished or still running
-     * @throws An iCPSError, if the indexing state is unavailable or unknown
-     * @emits iCPSEventRuntimeWarning.INDEXING_IN_PROGRESS - If indexing is still running - provides the iCPSError (including zone and progress) as argument
+     * @throws An iCPSError, if the indexing state is unavailable or unknown, or if the indexing job failed for an index in use (or an index that cannot be determined)
+     * @emits iCPSEventRuntimeWarning.INDEXING_IN_PROGRESS - If indexing is still running, or failed for an index that is not in use - provides the iCPSError (including zone and progress or failed index) as argument
      */
     async checkIndexingStatusForZone(zone: QueryBuilder.Zones) {
         const result = await this.performQuery(zone, `CheckIndexingState`);
@@ -201,10 +202,46 @@ export class iCloudPhotos {
             return;
         }
 
+        const indexingError = result[0]?.fields?.error?.value;
+
+        // iCloud reports failed indexing jobs for indexes this application does not query (observed 2026-11) - therefore only blocking the sync if an index in use is affected
+        if (indexingState === `FAILED`) {
+            const failedIndex = iCloudPhotos.getFailedIndex(indexingError);
+            if (failedIndex !== undefined && !QueryBuilder.INDEXES_IN_USE.includes(failedIndex)) {
+                this.indexingInProgress = true;
+                Resources.emit(iCPSEventRuntimeWarning.INDEXING_IN_PROGRESS, new iCPSError(ICLOUD_PHOTOS_ERR.INDEXING_FAILED_UNUSED_INDEX)
+                    .addMessage(`zone: ${zone}`)
+                    .addMessage(`index: ${failedIndex}`));
+                return;
+            }
+
+            const indexingFailedError = new iCPSError(ICLOUD_PHOTOS_ERR.INDEXING_FAILED)
+                .addContext(`icloudResult`, result)
+                .addMessage(`zone: ${zone}`);
+            if (indexingError !== undefined) {
+                indexingFailedError.addMessage(`error: ${indexingError}`);
+            }
+
+            throw indexingFailedError;
+        }
+
         throw new iCPSError(ICLOUD_PHOTOS_ERR.INDEXING_STATE_UNKNOWN)
             .addContext(`icloudResult`, result)
             .addMessage(`zone: ${zone}`)
             .addMessage(`indexing state: ${indexingState}`);
+    }
+
+    /**
+     * Extracts the name of the affected index from the error of a failed indexing job, e.g. `CKCloudDBException:No index with requested name: <index>`
+     * @param indexingError - The `error` field of the `CheckIndexingState` record
+     * @returns The index name without an `:<id>` suffix, or undefined, if the error does not name an index
+     */
+    static getFailedIndex(indexingError: unknown): string | undefined {
+        if (typeof indexingError !== `string`) {
+            return undefined;
+        }
+
+        return indexingError.match(/No index with requested name: ([^\s:]+)/)?.[1];
     }
 
     /**

@@ -20,6 +20,35 @@ export const RECORD_TYPES = {
 };
 
 /**
+ * The index count IDs used with the `HyperionIndexCountLookup` record type
+ */
+export const INDEX_COUNT_IDS = {
+    /**
+     * Counts all photos, excluding hidden and deleted ones
+     */
+    ALL_PHOTOS: `CPLAssetByAssetDateWithoutHiddenOrDeleted`,
+    /**
+     * Counts the hidden photos
+     */
+    HIDDEN_PHOTOS: `CPLAssetHiddenByAssetDate`,
+    /**
+     * Counts the photos of an album, used with the suffix `:<albumId>`
+     */
+    ALBUM_PHOTOS: `CPLContainerRelationNotDeletedByAssetDate`,
+};
+
+/**
+ * All CloudKit indexes this application queries. A failed indexing job of one of these indexes blocks the sync, a failed job of any other index does not.
+ */
+export const INDEXES_IN_USE: readonly string[] = [
+    RECORD_TYPES.PHOTO_RECORDS,
+    RECORD_TYPES.ALBUM_RECORDS,
+    RECORD_TYPES.ALL_PHOTOS,
+    RECORD_TYPES.HIDDEN_PHOTOS,
+    ...Object.values(INDEX_COUNT_IDS),
+];
+
+/**
  * All relevant desired keys as provided to the backend
  */
 const DESIRED_KEYS = {
@@ -143,7 +172,7 @@ export function getIndexCountFilter(parentId?: string, hidden: boolean = false):
             fieldName: `indexCountID`,
             comparator: `IN`,
             fieldValue: {
-                value: [`CPLContainerRelationNotDeletedByAssetDate:${parentId}`],
+                value: [`${INDEX_COUNT_IDS.ALBUM_PHOTOS}:${parentId}`],
                 type: `STRING_LIST`,
             },
         };
@@ -153,7 +182,7 @@ export function getIndexCountFilter(parentId?: string, hidden: boolean = false):
         fieldName: `indexCountID`,
         comparator: `IN`,
         fieldValue: {
-            value: [hidden ? `CPLAssetHiddenByAssetDate` : `CPLAssetByAssetDateWithoutHiddenOrDeleted`],
+            value: [hidden ? INDEX_COUNT_IDS.HIDDEN_PHOTOS : INDEX_COUNT_IDS.ALL_PHOTOS],
             type: `STRING_LIST`,
         },
     };
