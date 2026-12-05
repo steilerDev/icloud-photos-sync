@@ -580,7 +580,9 @@ Rejected CloudKit requests return a JSON body:
 - Too many requests are answered with `503` and `serverErrorCode` `THROTTLED` or `TRY_AGAIN_LATER`, or with `429`. The wait time is in `retryAfter` (seconds) or the `Retry-After` header.
 - Observed in crash reports (October 2026): a plain `503` with an empty body and a `Retry-After` header of 1200 to 2100 seconds (20 to 35 minutes) on `records/query`. One install received these repeatedly over several days, together with dropped connections (undici `UND_ERR_INFO`).
 - Any error response that provides a wait time is retried after exactly that time, whatever its status or `serverErrorCode`. There is no upper limit. Throttled responses (`429`, `THROTTLED`, `TRY_AGAIN_LATER`) without a valid wait time are retried after 10 seconds.
-- While waiting, the application pauses all CloudKit requests, and retries the request up to 10 times.
+- While waiting, the application pauses all CloudKit requests, including requests already queued by the metadata rate limiter (`--metadata-rate`), and retries the request up to 10 times.
+- After the first request CloudKit asks to retry later, the application sends at most 8 CloudKit requests at the same time, for the rest of the sync. If CloudKit asks to retry later again after a waiting period has passed, the limit is halved, down to 1. Before this limit, all range queries of a large library were sent at once ([Pagination](#pagination)), and were retried at the same time after every waiting period. Every retry was throttled again, until the requests ran out of retries.
+- Observed in a user report (2026-12-03, an account with Advanced Data Protection, `--metadata-rate 1/20`, 5.0.3-nightly.3): `503` `THROTTLED` with `retryAfter` 10 to 12 seconds on the "All photos" range queries, at 16% of the fetch. The user reported two sync attempts that stopped there.
 - Other errors are wrapped in `ICLOUD_PHOTOS_REQUEST_FAILED`, including status, `serverErrorCode`, `reason` and `retryAfter` (or the start of a non-JSON body).
 
 ## Asset downloads
@@ -705,6 +707,7 @@ Apple changed the authentication flow of icloud.com with iOS 26.4 (and a second 
 
 - **`referenceChecksum`**: its meaning is unknown.
 - **`503` with a long `Retry-After`** (see [Errors and throttling](#errors-and-throttling)): whether it throttles the account or the client IP, and whether waiting the full time clears it.
+- **CloudKit request limit**: how many concurrent `records/query` requests or requests per second CloudKit accepts before it throttles (see [Errors and throttling](#errors-and-throttling)).
 - **`wrappingKey`**: downloads are readable without it. Its purpose is unknown, and downloads from ADP accounts have not been checked.
 - **`syncToken`** from the zones request: an incremental change feed (e.g. `changes/zone`) could replace fetching the full state on every sync, but has not been explored.
 - **Shared library albums**: album queries only return primary zone assets. It is unknown whether shared library assets in albums can be queried.
