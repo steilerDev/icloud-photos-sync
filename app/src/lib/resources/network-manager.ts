@@ -43,6 +43,16 @@ export class NetworkManager {
     _rateLimiter: PQueue;
 
     /**
+     * The point in time (in ms since epoch) until which the rate limiter queue is paused
+     */
+    _rateLimiterPausedUntil: number = 0;
+
+    /**
+     * Timer resuming the paused rate limiter queue
+     */
+    _rateLimiterResumeTimer?: NodeJS.Timeout;
+
+    /**
      * Restores the previous global proxy settings, if the system proxy was applied
      */
     _restoreProxy?: () => void;
@@ -134,6 +144,28 @@ export class NetworkManager {
             await this.writeHarFile();
             this._networkCapture?.reset();
         }
+    }
+
+    /**
+     * Pauses the rate limiter queue for the given time, e.g. because the backend asked to retry later.
+     * Requests that are already running complete, queued requests only start once the queue is resumed.
+     * An ongoing pause is only extended, never shortened.
+     * @param durationMs - The time (in ms) to pause the queue for
+     */
+    pauseRateLimiter(durationMs: number) {
+        const pausedUntil = Date.now() + durationMs;
+        if (pausedUntil <= this._rateLimiterPausedUntil) {
+            return;
+        }
+
+        this._rateLimiterPausedUntil = pausedUntil;
+        this._rateLimiter.pause();
+        clearTimeout(this._rateLimiterResumeTimer);
+        // Not keeping the process alive: Callers waiting for the pause to end hold their own timers
+        this._rateLimiterResumeTimer = globalThis.setTimeout(() => {
+            this._rateLimiterResumeTimer = undefined;
+            this._rateLimiter.start();
+        }, durationMs).unref();
     }
 
     /**
