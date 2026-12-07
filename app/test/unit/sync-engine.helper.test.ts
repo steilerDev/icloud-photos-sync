@@ -46,6 +46,9 @@ describe(`Processing remote records`, () => {
             expect(asset.downloadURL?.length).toBeGreaterThan(0);
             expect(asset.recordName).toBeDefined();
             expect(asset.recordName?.length).toBeGreaterThan(0);
+            // Originals are held by the CPLMaster, edits by the CPLAsset
+            expect(asset.resourceRecordName === asset.recordName).toBe(asset.assetType === AssetType.EDIT);
+            expect(asset.resourceRecordName?.length).toBeGreaterThan(0);
             expect(asset.isFavorite).toBeDefined();
         }
     });

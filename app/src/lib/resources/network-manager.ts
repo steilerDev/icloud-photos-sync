@@ -130,8 +130,9 @@ export class NetworkManager {
      */
     async resetSession() {
         // Settling the queues first, so running requests still complete against the current session
-        await this.settleRateLimiter();
+        // Downloads might wait for a metadata request refreshing their URL, which would never settle if it was cleared from the rate limiter first
         await this.settleCCYLimiter();
+        await this.settleRateLimiter();
 
         this._http.baseURL = undefined;
 
@@ -429,12 +430,12 @@ export class NetworkManager {
      * Downloads the provided url's content and writes it to the provided location
      * Uses the CCY limiter to ensure that the network is not overwhelmed
      * The modification time is applied within the queued job, so a settled queue guarantees completely written files
-     * @param url - The url to download
+     * @param url - The url to download, or a function providing it - called right before the download starts, and only if the file does not exist yet
      * @param location - The location to write the file to (existing files will be overwritten)
      * @param modified - The modification time (in ms since epoch) to apply to the file, also if the file already existed
      * @returns A promise, that resolves once the download has been completed, or rejects if the download was not successful.
      */
-    async downloadData(url: string, location: string, modified?: number): Promise<void> {
+    async downloadData(url: string | (() => Promise<string>), location: string, modified?: number): Promise<void> {
         await this._streamingCCYLimiter.add(async () => {
             const locationExists = await fs.stat(location)
                 .then(() => true)
@@ -443,9 +444,10 @@ export class NetworkManager {
             if (locationExists) {
                 Resources.logger(this).info(`File ${location} already exists - skipping download`);
             } else {
-                Resources.logger(this).debug(`Starting download of ${url} to ${location}`);
-                await this._http.download(url, location, this._downloadTimeout);
-                Resources.logger(this).debug(`Finished download of ${url}`);
+                const downloadURL = typeof url === `string` ? url : await url();
+                Resources.logger(this).debug(`Starting download of ${downloadURL} to ${location}`);
+                await this._http.download(downloadURL, location, this._downloadTimeout);
+                Resources.logger(this).debug(`Finished download of ${downloadURL}`);
             }
 
             if (modified !== undefined) {

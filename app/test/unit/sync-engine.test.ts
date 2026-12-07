@@ -13,7 +13,7 @@ import {SyncEngine} from '../../src/lib/sync-engine/sync-engine';
 import {iCloud} from '../../src/lib/icloud/icloud';
 import {PhotosLibrary} from '../../src/lib/photos-library/photos-library';
 import {iCPSError} from '../../src/app/error/error';
-import {LIBRARY_ERR, SYNC_ERR} from '../../src/app/error/error-codes';
+import {ICLOUD_PHOTOS_ERR, LIBRARY_ERR, SYNC_ERR} from '../../src/app/error/error-codes';
 
 let mockedResourceManager: MockedResourceManager;
 let mockedEventManager: MockedEventManager;
@@ -546,6 +546,21 @@ describe(`Handle processing queue`, () => {
 
             expect(writeAssetErrorEvent).not.toHaveBeenCalled();
             expect(writeAssetCompleteEvent).not.toHaveBeenCalled();
+        });
+
+        test(`Provides pending downloads and refreshes the remote state, if download URLs could not be refreshed`, async () => {
+            const asset = new Asset(`somechecksum1`, 42, FileType.fromExtension(`png`), 42, getRandomZone());
+            const refreshError = new iCPSError(ICLOUD_PHOTOS_ERR.REFRESH_DOWNLOAD_URL);
+            syncEngine.icloud.photos.downloadAsset = jest.fn<typeof syncEngine.icloud.photos.downloadAsset>()
+                .mockRejectedValue(refreshError);
+
+            await expect(syncEngine.writeAssets([[], [asset], []])).rejects.toMatchObject({
+                code: SYNC_ERR.DOWNLOAD_URL_EXPIRED.code,
+                cause: refreshError,
+            });
+
+            expect([...syncEngine.icloud.photos.pendingDownloads]).toEqual([asset]);
+            expect(writeAssetErrorEvent).not.toHaveBeenCalled();
         });
 
         test(`Only adding with expired download URL`, async () => {

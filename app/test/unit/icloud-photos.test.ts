@@ -2065,7 +2065,9 @@ describe(`Download asset`, () => {
 
         await photos.downloadAsset(asset);
 
-        expect(mockedNetworkManager.downloadData).toHaveBeenCalledWith(`https://cvws.icloud-content.com/someAsset`, asset.getAssetFilePath(), modified);
+        expect(mockedNetworkManager.downloadData).toHaveBeenCalledWith(expect.any(Function), asset.getAssetFilePath(), modified);
+        const getURL = jest.mocked(mockedNetworkManager.downloadData).mock.calls[0][0] as () => Promise<string>;
+        await expect(getURL()).resolves.toEqual(`https://cvws.icloud-content.com/someAsset`);
 
         mockfs.restore();
     });
@@ -2085,6 +2087,99 @@ describe(`Download asset`, () => {
             .mockRejectedValue(new Error(`Network Error`));
 
         await expect(photos.downloadAsset(asset)).rejects.toThrow(/^Network Error$/);
+    });
+});
+
+describe(`Refresh download URLs`, () => {
+    const url = (name: string, validForSeconds: number) => `https://cvws.icloud-content.com/${name}?o=x&e=${Math.round(Date.now() / 1000) + validForSeconds}&r=y`;
+    const buildAsset = (name: string, validForSeconds: number, zone: Zones = Zones.Primary, resourceRecordName: string | undefined = `record-${name}`) =>
+        new Asset(name, 8, FileType.fromExtension(`jpeg`), 0, zone, AssetType.ORIG, name, `key`, `ref`, url(name, validForSeconds), `asset-${name}`, false, resourceRecordName);
+    const buildRecord = (name: string, field = `resOriginalRes`) => ({recordName: `record-${name}`, fields: {[field]: {value: {fileChecksum: name, downloadURL: `fresh-${name}`}}}});
+
+    test(`Looks up records`, async () => {
+        mockedResourceManager._resources.primaryZone = {...Config.primaryZone, area: `PRIVATE`};
+        const records = [{recordName: `a`}, {recordName: `b`, serverErrorCode: `NOT_FOUND`}];
+        mockedNetworkManager.mock
+            .onPost(`https://p123-ckdatabasews.icloud.com:443/database/1/com.apple.photos.cloud/production/private/records/lookup`)
+            .reply(200, {records});
+
+        await expect(photos.lookupRecords(Zones.Primary, [`a`, `b`], [`someKey`])).resolves.toEqual(records);
+
+        const body = mockedNetworkManager.mock.history.post[0].data;
+        expect(typeof body === `string` ? JSON.parse(body) : body).toMatchObject({records: [{recordName: `a`}, {recordName: `b`}], desiredKeys: [`someKey`], zoneID: {zoneName: expect.any(String)}});
+    });
+
+    test.each([
+        {desc: `valid`, downloadURL: () => url(`a`, 900), expected: false},
+        {desc: `about to expire`, downloadURL: () => url(`a`, 30), expected: true},
+        {desc: `expired`, downloadURL: () => url(`a`, -1), expected: true},
+        {desc: `unknown expiry`, downloadURL: () => `https://icloud.com`, expected: false},
+        {desc: `missing`, downloadURL: () => undefined, expected: false},
+    ])(`Detects expired URL - $desc`, ({downloadURL, expected}) => {
+        const asset = buildAsset(`a`, 0);
+        asset.downloadURL = downloadURL();
+        expect(photos.isDownloadURLExpired(asset)).toBe(expected);
+    });
+
+    test(`Refreshes expired URLs of pending downloads with a single lookup`, async () => {
+        const [a, b, c, valid] = [buildAsset(`a`, -1), buildAsset(`b`, -1), buildAsset(`c`, -1), buildAsset(`valid`, 900)];
+        const shared = buildAsset(`shared`, -1, Zones.Shared);
+        photos.pendingDownloads = new Set([a, b, c, valid, shared]);
+        photos.lookupRecords = jest.fn<typeof photos.lookupRecords>()
+            .mockResolvedValue([buildRecord(`a`), buildRecord(`b`, `resJPEGFullRes`), buildRecord(`c`, `resVidFullRes`)]);
+
+        await expect(Promise.all([a, b, c, valid].map(asset => photos.getDownloadURL(asset))))
+            .resolves.toEqual([`fresh-a`, `fresh-b`, `fresh-c`, valid.downloadURL]);
+
+        expect(photos.lookupRecords).toHaveBeenCalledTimes(1);
+        expect(photos.lookupRecords).toHaveBeenCalledWith(Zones.Primary, [`record-a`, `record-b`, `record-c`], expect.any(Array));
+        expect([...photos.pendingDownloads]).toEqual([shared]);
+        expect(photos._downloadURLRefreshes.size).toBe(0);
+    });
+
+    test(`Requests at most 200 records`, async () => {
+        const assets = Array.from({length: 250}, (_, i) => buildAsset(`${i}`, -1));
+        photos.pendingDownloads = new Set(assets);
+        photos.lookupRecords = jest.fn<typeof photos.lookupRecords>()
+            .mockResolvedValue([]);
+
+        await photos.getDownloadURL(assets[0]);
+
+        expect(jest.mocked(photos.lookupRecords).mock.calls[0][1]).toEqual(assets.slice(0, 200).map(asset => asset.resourceRecordName));
+    });
+
+    test.each([
+        {desc: `record not found`, record: {recordName: `record-a`, serverErrorCode: `NOT_FOUND`}},
+        {desc: `file changed`, record: {recordName: `record-a`, fields: {resOriginalRes: {value: {fileChecksum: `other`, downloadURL: `fresh`}}}}},
+    ])(`Keeps the expired URL - $desc`, async ({record}) => {
+        const asset = buildAsset(`a`, -1);
+        const expiredURL = asset.downloadURL;
+        photos.lookupRecords = jest.fn<typeof photos.lookupRecords>()
+            .mockResolvedValue([record]);
+
+        await expect(photos.getDownloadURL(asset)).resolves.toEqual(expiredURL);
+    });
+
+    test(`Keeps the expired URL without a record name`, async () => {
+        const asset = buildAsset(`a`, -1);
+        asset.resourceRecordName = undefined;
+        photos.lookupRecords = jest.fn<typeof photos.lookupRecords>();
+
+        await expect(photos.getDownloadURL(asset)).resolves.toEqual(asset.downloadURL);
+        expect(photos.lookupRecords).not.toHaveBeenCalled();
+    });
+
+    test(`Fails all waiting downloads, if the lookup fails`, async () => {
+        const [a, b] = [buildAsset(`a`, -1), buildAsset(`b`, -1)];
+        photos.pendingDownloads = new Set([a, b]);
+        photos.lookupRecords = jest.fn<typeof photos.lookupRecords>()
+            .mockRejectedValue(new Error(`Network Error`));
+
+        const results = await Promise.allSettled([photos.getDownloadURL(a), photos.getDownloadURL(b)]);
+
+        expect(results.map(result => (result as PromiseRejectedResult).reason.code)).toEqual(Array(2).fill(ICLOUD_PHOTOS_ERR.REFRESH_DOWNLOAD_URL.code));
+        expect(photos.lookupRecords).toHaveBeenCalledTimes(1);
+        expect(photos._downloadURLRefreshes.size).toBe(0);
     });
 });
 

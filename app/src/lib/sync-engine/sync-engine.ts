@@ -4,7 +4,7 @@ import type {Asset} from '../photos-library/model/asset.js';
 import {type Album, AlbumType} from '../photos-library/model/album.js';
 import type {PLibraryEntities, PLibraryProcessingQueues} from '../photos-library/model/photos-entity.js';
 import {iCPSError} from '../../app/error/error.js';
-import {SYNC_ERR} from '../../app/error/error-codes.js';
+import {ICLOUD_PHOTOS_ERR, SYNC_ERR} from '../../app/error/error-codes.js';
 import {isHttpError} from '../resources/http-client.js';
 import {Resources} from '../resources/main.js';
 import {SyncEngineHelper} from './helper.js';
@@ -195,6 +195,8 @@ export class SyncEngine {
 
         // Deleting before downloading, in order to ensure no conflicts
         await Promise.all(toBeDeleted.map(asset => this.photosLibrary.deleteAsset(asset, replacedAssets.has(asset.getUUID()))));
+        // Allows refreshing expired download URLs of upcoming downloads in batches
+        this.icloud.photos.pendingDownloads = new Set(toBeAdded);
         await Promise.all(toBeAdded.map(asset => this.addAsset(asset)));
     }
 
@@ -203,7 +205,7 @@ export class SyncEngine {
      * A failed download (network or HTTP error) or verification only affects this asset - it will be picked up again by the next sync
      * @param asset - The asset that needs to be downloaded
      * @returns A promise that resolves, once the file has been successfully written to disk, or the error has been reported
-     * @throws An iCPSError, if the download URL expired - since all URLs of a fetch expire at the same time, the remote state needs to be refreshed
+     * @throws An iCPSError, if the download URL expired and could not be refreshed - the remote state needs to be refreshed
      * @throws The original error, if writing to disk failed (e.g. no space left) - since this affects all assets, the sync cannot continue
      * @emits iCPSEventSyncEngine.WRITE_ASSET_COMPLETED - When the asset has been written to disk - The first argument is the name of the asset
      * @emits iCPSEventRuntimeWarning.WRITE_ASSET_ERROR - When an error occurs while writing the asset to disk - The first argument is the error, the second argument is the asset
@@ -213,7 +215,8 @@ export class SyncEngine {
             await this.icloud.photos.downloadAsset(asset);
             await asset.verify();
         } catch (err) {
-            if (isHttpError(err) && err.response?.status === 410) {
+            if ((isHttpError(err) && err.response?.status === 410)
+                || (err instanceof iCPSError && err.code === ICLOUD_PHOTOS_ERR.REFRESH_DOWNLOAD_URL.code)) {
                 throw new iCPSError(SYNC_ERR.DOWNLOAD_URL_EXPIRED)
                     .addMessage(asset.getDisplayName())
                     .addCause(err);

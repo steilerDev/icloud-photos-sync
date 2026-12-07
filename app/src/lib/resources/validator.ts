@@ -154,6 +154,7 @@ export class Validator {
         logout: responseValidator(response => this.validateLogoutResponse(response)),
         photosSetup: responseValidator(response => this.validatePhotosSetupResponse(response)),
         query: responseValidator(response => this.validateQueryResponse(response)),
+        lookup: responseValidator(response => this.validateLookupResponse(response)),
         operation: responseValidator(response => this.validateOperationResponse(response)),
         healthCheckPing: responseValidator(response => this.validateHealthCheckPingResponse(response)),
     };
@@ -405,6 +406,20 @@ export class Validator {
         return this.validate(
             this._cloudKitRecordsResponseValidator,
             ICLOUD_PHOTOS_ERR.UNEXPECTED_QUERY_RESPONSE,
+            data,
+        );
+    }
+
+    /**
+     * Validates the response from a CloudKit record lookup - the records themselves are parsed defensively
+     * @param data - The data to validate
+     * @returns A validated CloudKitRecordsResponse object
+     * @throws An error if the data cannot be validated
+     */
+    validateLookupResponse(data: unknown): CloudKitRecordsResponse {
+        return this.validate(
+            this._cloudKitRecordsResponseValidator,
+            ICLOUD_PHOTOS_ERR.UNEXPECTED_LOOKUP_RESPONSE,
             data,
         );
     }

@@ -171,10 +171,13 @@ describe(`NetworkManager`, () => {
 
         test(`Reset network - Settles queues before clearing the base url`, async () => {
             const baseURLWhileSettling: (string | undefined)[] = [];
+            const settled: string[] = [];
             networkManager.settleRateLimiter = jest.fn<typeof networkManager.settleRateLimiter>(async () => {
+                settled.push(`rateLimiter`);
                 baseURLWhileSettling.push(networkManager._http.baseURL);
             });
             networkManager.settleCCYLimiter = jest.fn<typeof networkManager.settleCCYLimiter>(async () => {
+                settled.push(`ccyLimiter`);
                 baseURLWhileSettling.push(networkManager._http.baseURL);
             });
             networkManager._http.baseURL = `https://www.icloud.com`;
@@ -182,6 +185,8 @@ describe(`NetworkManager`, () => {
             Resources.manager()._resources.enableNetworkCapture = false;
             await networkManager.resetSession();
 
+            // Running downloads might depend on metadata requests
+            expect(settled).toEqual([`ccyLimiter`, `rateLimiter`]);
             expect(baseURLWhileSettling).toEqual([`https://www.icloud.com`, `https://www.icloud.com`]);
             expect(networkManager._http.baseURL).toBeUndefined();
         });
@@ -893,6 +898,26 @@ describe(`NetworkManager`, () => {
 
                     expect(networkManager._http._fetch).toHaveBeenCalledWith(`https://cvws.icloud-content.com/someAsset`, {signal: expect.any(AbortSignal)});
                     expect(fs.readFileSync(downloadPath, `utf8`)).toEqual(`someData`);
+                });
+
+                test(`Download data - requests the url only once the download starts`, async () => {
+                    mockfs({[Config.defaultConfig.dataDir]: {existing: `data`}});
+                    networkManager._http.download = jest.fn<typeof networkManager._http.download>()
+                        .mockResolvedValue();
+                    const getURL = jest.fn(async () => `https://cvws.icloud-content.com/someAsset`);
+
+                    networkManager._streamingCCYLimiter.pause();
+                    const existing = networkManager.downloadData(getURL, path.join(Config.defaultConfig.dataDir, `existing`));
+                    const missing = networkManager.downloadData(getURL, path.join(Config.defaultConfig.dataDir, `missing`));
+                    expect(getURL).not.toHaveBeenCalled();
+
+                    networkManager._streamingCCYLimiter.start();
+                    await Promise.all([existing, missing]);
+
+                    expect(getURL).toHaveBeenCalledTimes(1);
+                    expect(networkManager._http.download).toHaveBeenCalledTimes(1);
+                    expect((networkManager._http.download as jest.Mock).mock.calls[0][0]).toEqual(`https://cvws.icloud-content.com/someAsset`);
+                    mockfs.restore();
                 });
 
                 test(`Download data - sets modification time`, async () => {

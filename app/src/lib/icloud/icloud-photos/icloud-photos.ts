@@ -66,6 +66,16 @@ const DEFAULT_RETRY_AFTER = 10;
 const THROTTLED_CONCURRENCY = 8;
 
 /**
+ * The maximum number of records iCloud accepts in a single lookup
+ */
+const MAX_LOOKUP_RECORDS = 200;
+
+/**
+ * Download URLs expiring within this time (in ms) are refreshed before they are used
+ */
+const DOWNLOAD_URL_EXPIRY_MARGIN = 60 * 1000;
+
+/**
  * This class holds connection and state with the iCloud Photos Backend and provides functions to access the data stored there
  */
 export class iCloudPhotos {
@@ -83,6 +93,16 @@ export class iCloudPhotos {
      * Queue limiting the number of concurrent CloudKit requests. Unlimited, until CloudKit asks to retry a request later - from then on limited for the lifetime of this object, so retried requests are not sent as one burst
      */
     _cloudKitQueue: PQueue = new PQueue({concurrency: Infinity});
+
+    /**
+     * Assets whose download has not started yet, in download order - their expired download URLs are refreshed together with the URL of the current download
+     */
+    pendingDownloads: Set<Asset> = new Set();
+
+    /**
+     * Running refreshes of download URLs, by asset
+     */
+    _downloadURLRefreshes: Map<Asset, Promise<void>> = new Map();
 
     /**
      * Whether iCloud reported a running indexing job for any zone during the last setup - in this case the remote state might be incomplete
@@ -336,6 +356,39 @@ export class iCloudPhotos {
             records: queryResponse.data.records,
             continuationMarker: queryResponse.data.continuationMarker,
         };
+    }
+
+    /**
+     * Looks up records by their name
+     * @param zone - Defines the zone to be used
+     * @param recordNames - The (unique) names of the records, at most 200
+     * @param desiredKeys - The fields to be returned
+     * @returns An array of records - records that could not be found only contain a server error code
+     * @throws An iCPSError, if the request was rejected (containing the CloudKit error details) or the response is invalid - an HttpError, if no response was received
+     */
+    async lookupRecords(zone: QueryBuilder.Zones, recordNames: string[], desiredKeys: string[]): Promise<any[]> {
+        const config: HttpRequestConfig = {
+            params: {
+                remapEnums: `True`,
+            },
+        };
+
+        const zoneId = QueryBuilder.getZoneID(zone);
+        const data = {
+            records: recordNames.map(recordName => ({recordName})),
+            zoneID: {
+                zoneName: zoneId.zoneName,
+                zoneType: zoneId.zoneType,
+                ownerRecordName: zoneId.ownerRecordName,
+            },
+            desiredKeys,
+        };
+
+        const lookupResponse = await this.sendRequest(
+            () => Resources.network().post(ENDPOINTS.PHOTOS.AREAS[zoneId.area] + ENDPOINTS.PHOTOS.PATH.LOOKUP, data, Resources.validator().response.lookup, config),
+            `record lookup`,
+        );
+        return lookupResponse.data.records;
     }
 
     /**
@@ -995,6 +1048,7 @@ export class iCloudPhotos {
 
     /**
      * Downloads an asset to the correct file location and applies relevant metadata to the file
+     * An expired download URL is refreshed right before the download starts
      * @param asset - The asset to be downloaded
      * @returns A promise, that resolves, once the asset has been written to disk
      * @throws An error, in case the asset could not be downloaded
@@ -1005,7 +1059,85 @@ export class iCloudPhotos {
                 .addContext(`asset`, asset);
         }
 
-        await Resources.network().downloadData(asset.downloadURL, asset.getAssetFilePath(), asset.modified);
+        await Resources.network().downloadData(() => this.getDownloadURL(asset), asset.getAssetFilePath(), asset.modified);
+    }
+
+    /**
+     * Provides the download URL of an asset, after refreshing it if it expired
+     * @param asset - The asset that is about to be downloaded
+     * @returns The download URL - if the file changed remotely or no longer exists, this is still the expired URL
+     * @throws An iCPSError, in case the URL could not be refreshed
+     */
+    async getDownloadURL(asset: Asset): Promise<string> {
+        this.pendingDownloads.delete(asset);
+        if (this.isDownloadURLExpired(asset) && asset.resourceRecordName !== undefined) {
+            await (this._downloadURLRefreshes.get(asset) ?? this.refreshDownloadURLs(asset));
+        }
+
+        return asset.downloadURL!;
+    }
+
+    /**
+     * Checks if the download URL of an asset expired, or is about to expire
+     * @param asset - The asset to check
+     * @returns True, if the URL's expiry time (query parameter `e`, in seconds since epoch) is reached within the margin - false, if it is not reached or unknown
+     */
+    isDownloadURLExpired(asset: Asset): boolean {
+        const expiry = asset.downloadURL?.match(/[?&]e=(\d+)/)?.[1];
+        return expiry !== undefined && (Number(expiry) * 1000) - Date.now() < DOWNLOAD_URL_EXPIRY_MARGIN;
+    }
+
+    /**
+     * Refreshes the expired download URL of an asset, together with those of the next pending downloads
+     * @param asset - The asset that is about to be downloaded
+     * @returns A promise, that resolves once the URLs have been refreshed - assets whose file changed remotely or no longer exists keep their URL
+     * @throws An iCPSError, in case the lookup failed
+     */
+    async refreshDownloadURLs(asset: Asset): Promise<void> {
+        // Several assets might share the same record
+        const batch = new Map<string, Asset[]>();
+        for (const candidate of [asset, ...this.pendingDownloads]) {
+            if (batch.size >= MAX_LOOKUP_RECORDS) {
+                break;
+            }
+
+            if (candidate.resourceRecordName !== undefined
+                && candidate.zone === asset.zone
+                && !this._downloadURLRefreshes.has(candidate)
+                && this.isDownloadURLExpired(candidate)) {
+                batch.set(candidate.resourceRecordName, [...batch.get(candidate.resourceRecordName) ?? [], candidate]);
+            }
+        }
+
+        const assets = [...batch.values()].flat();
+        const refresh = this.lookupDownloadURLs(asset.zone, batch);
+        assets.forEach(refreshing => this._downloadURLRefreshes.set(refreshing, refresh));
+        try {
+            await refresh;
+        } finally {
+            assets.forEach(refreshing => this._downloadURLRefreshes.delete(refreshing));
+        }
+    }
+
+    /**
+     * Looks up the provided records and applies their current download URLs
+     * @param zone - The zone of the records
+     * @param batch - The assets to update, by the name of the record holding their file
+     * @throws An iCPSError, in case the lookup failed
+     */
+    async lookupDownloadURLs(zone: QueryBuilder.Zones, batch: Map<string, Asset[]>): Promise<void> {
+        Resources.logger(this).info(`Refreshing expired download URLs of ${batch.size} records`);
+        try {
+            for (const record of await this.lookupRecords(zone, [...batch.keys()], QueryBuilder.QUERY_KEYS)) {
+                const resources = [record?.fields?.resOriginalRes, record?.fields?.resJPEGFullRes, record?.fields?.resVidFullRes];
+                for (const asset of batch.get(record?.recordName) ?? []) {
+                    const resource = resources.find(resource => resource?.value?.fileChecksum === asset.fileChecksum);
+                    asset.downloadURL = resource?.value?.downloadURL ?? asset.downloadURL;
+                }
+            }
+        } catch (err) {
+            throw new iCPSError(ICLOUD_PHOTOS_ERR.REFRESH_DOWNLOAD_URL).addCause(err);
+        }
     }
 
     /**
