@@ -35,6 +35,10 @@ export const UNEXPECTED_QUERY_RESPONSE: ErrorStruct = buildErrorStruct(
     name, prefix, `UNEXPECTED_QUERY_RESPONSE`, `Received unexpected query response format`,
 );
 
+export const UNEXPECTED_LOOKUP_RESPONSE: ErrorStruct = buildErrorStruct(
+    name, prefix, `UNEXPECTED_LOOKUP_RESPONSE`, `Received unexpected lookup response format`,
+);
+
 export const UNEXPECTED_OPERATIONS_RESPONSE: ErrorStruct = buildErrorStruct(
     name, prefix, `UNEXPECTED_OPERATIONS_RESPONSE`, `Received unexpected operations response format`,
 );
@@ -81,6 +85,10 @@ export const COUNT_DATA: ErrorStruct = buildErrorStruct(
 
 export const FETCH_RECORDS: ErrorStruct = buildErrorStruct(
     name, prefix, `FETCH_RECORDS`, `Unable to fetch records`,
+);
+
+export const REFRESH_DOWNLOAD_URL: ErrorStruct = buildErrorStruct(
+    name, prefix, `REFRESH_DOWNLOAD_URL`, `Unable to refresh expired download URLs`,
 );
 
 export const MISSING_DOWNLOAD_URL: ErrorStruct = buildErrorStruct(

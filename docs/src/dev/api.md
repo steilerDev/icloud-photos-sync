@@ -582,7 +582,7 @@ Rejected CloudKit requests return a JSON body:
 - Any error response that provides a wait time is retried after exactly that time, whatever its status or `serverErrorCode`. There is no upper limit. Throttled responses (`429`, `THROTTLED`, `TRY_AGAIN_LATER`) without a valid wait time are retried after 10 seconds.
 - While waiting, the application pauses all CloudKit requests, including requests already queued by the metadata rate limiter (`--metadata-rate`), and retries the request up to 10 times.
 - After the first request CloudKit asks to retry later, the application sends at most 8 CloudKit requests at the same time, for the rest of the sync. If CloudKit asks to retry later again after a waiting period has passed, the limit is halved, down to 1. Before this limit, all range queries of a large library were sent at once ([Pagination](#pagination)), and were retried at the same time after every waiting period. Every retry was throttled again, until the requests ran out of retries.
-- Observed in a user report (2026-12-03, an account with Advanced Data Protection, `--metadata-rate 1/20`, 5.0.3-nightly.3): `503` `THROTTLED` with `retryAfter` 10 to 12 seconds on the "All photos" range queries, at 16% of the fetch. The user reported two sync attempts that stopped there.
+- Observed in a user report (2026-12-03, an account with Advanced Data Protection, `--metadata-rate 1/20`, 5.0.3-nightly.3): `503` `THROTTLED` with `retryAfter` 10 to 12 seconds while fetching the remote state. The user reported two sync attempts that stopped there.
 - Other errors are wrapped in `ICLOUD_PHOTOS_REQUEST_FAILED`, including status, `serverErrorCode`, `reason` and `retryAfter` (or the start of a non-JSON body).
 
 ## Asset downloads
@@ -596,7 +596,21 @@ The `downloadURL` is a pre-signed URL on an `icloud-content.com` host (observed:
   - **Expiry**: The query parameter `e` holds the expiry time as Unix timestamp (seconds). All download URLs of a records query expire **15 minutes** after the query was executed (observed in October 2026).
   - **Expired URLs**: A request to an expired URL is answered with status `410 Gone`. The session itself is not affected, but all URLs of the same query have expired as well.
 
-Large libraries can therefore not be downloaded with a single records fetch. The application treats a `410` response as a signal to refetch the remote state and continue with the remaining assets. As long as assets were written since the previous fetch, this does not count towards the maximum number of retries.
+Large libraries can therefore not be downloaded with the URLs of a single records fetch, and a slow fetch can take longer than the URLs are valid (observed 2026-12-06: 21 minutes with `--metadata-rate 1/1000`). Right before a download starts, the application checks `e`. If the URL expires within 60 seconds, it is refreshed with a [records lookup](#records-lookup), together with the expired URLs of the next downloads.
+
+If that fails, the record no longer exists, or its file changed, the application refetches the remote state and continues with the remaining assets. The same happens on a `410` response. As long as assets were written since the previous fetch, this does not count towards the maximum number of retries.
+
+### Records lookup
+
+**`POST /{area}/records/lookup?remapEnums=True`** returns records by name, with new download URLs (verified 2026-12-07 on the test account, primary zone only):
+
+```json
+{"records": [{"recordName": "<name>"}], "zoneID": {…}, "desiredKeys": […]}
+```
+
+- `CPLMaster` and `CPLAsset` records can be mixed. The resource fields match those of a records query, and the new URLs are valid for 15 minutes.
+- At most 200 records per request. More fail with `400` `BAD_REQUEST` (`array 'records' length is greater than max size`).
+- Unknown records are returned with `serverErrorCode: NOT_FOUND`, without failing the request. Duplicate names are returned once.
 
 ### File checksum
 
@@ -707,6 +721,7 @@ Apple changed the authentication flow of icloud.com with iOS 26.4 (and a second 
 
 - **`referenceChecksum`**: its meaning is unknown.
 - **`503` with a long `Retry-After`** (see [Errors and throttling](#errors-and-throttling)): whether it throttles the account or the client IP, and whether waiting the full time clears it.
+- **Records lookup in the shared library zone** has not been verified (see [Records lookup](#records-lookup)).
 - **CloudKit request limit**: how many concurrent `records/query` requests or requests per second CloudKit accepts before it throttles (see [Errors and throttling](#errors-and-throttling)).
 - **`wrappingKey`**: downloads are readable without it. Its purpose is unknown, and downloads from ADP accounts have not been checked.
 - **`syncToken`** from the zones request: an incremental change feed (e.g. `changes/zone`) could replace fetching the full state on every sync, but has not been explored.

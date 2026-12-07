@@ -124,6 +124,7 @@ export const ENDPOINTS = {
         },
         PATH: {
             QUERY: `/records/query`,
+            LOOKUP: `/records/lookup`,
             MODIFY: `/records/modify`,
             ZONES: `/changes/database`,
         },
@@ -533,9 +534,10 @@ export type LogoutResponse = {
 }
 
 /**
- * The expected response format for CloudKit record queries and operations
+ * The expected response format for CloudKit record queries, lookups and operations
  * The records themselves are parsed defensively by the query parser
  * @see {@link ENDPOINTS.PHOTOS.PATH.QUERY}
+ * @see {@link ENDPOINTS.PHOTOS.PATH.LOOKUP}
  * @see {@link ENDPOINTS.PHOTOS.PATH.MODIFY}
  */
 export type CloudKitRecordsResponse = {

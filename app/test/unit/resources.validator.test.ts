@@ -1424,6 +1424,16 @@ describe(`Validator`, () => {
                 {desc: `empty body`, data: {status: 200, data: ``, headers: {}}},
             ],
         }, {
+            desc: `lookup response`,
+            validate: (v: Validator, data: unknown) => v.validateLookupResponse(data),
+            error: ICLOUD_PHOTOS_ERR.UNEXPECTED_LOOKUP_RESPONSE,
+            valid: [
+                {desc: `records`, data: {status: 200, data: {records: [{recordName: `someRecord`}, {recordName: `missingRecord`, serverErrorCode: `NOT_FOUND`}]}, headers: {}}},
+            ],
+            invalid: [
+                {desc: `missing records`, data: {status: 200, data: {}, headers: {}}},
+            ],
+        }, {
             desc: `operation response`,
             validate: (v: Validator, data: unknown) => v.validateOperationResponse(data),
             error: ICLOUD_PHOTOS_ERR.UNEXPECTED_OPERATIONS_RESPONSE,
@@ -1477,6 +1487,7 @@ describe(`Validator`, () => {
             {key: `logout`, method: `validateLogoutResponse`},
             {key: `photosSetup`, method: `validatePhotosSetupResponse`},
             {key: `query`, method: `validateQueryResponse`},
+            {key: `lookup`, method: `validateLookupResponse`},
             {key: `operation`, method: `validateOperationResponse`},
             {key: `healthCheckPing`, method: `validateHealthCheckPingResponse`},
         ] as const)(`$key delegates to $method at validation time`, ({key, method}) => {

@@ -83,6 +83,10 @@ export class Asset implements PEntity<Asset> {
      */
     recordName?: string;
     /**
+     * Record name of the CPL record holding the file of this asset - the CPL Master for originals, the CPL Asset for edits (only present if fetched from CPL)
+     */
+    resourceRecordName?: string;
+    /**
      * Flag, if this asset is favorite
      */
     isFavorite?: boolean;
@@ -99,8 +103,11 @@ export class Asset implements PEntity<Asset> {
      * @param wrappingKey -
      * @param referenceChecksum -
      * @param downloadURL -
+     * @param recordName - The record name of the associated CPL Asset
+     * @param isFavorite -
+     * @param resourceRecordName - The record name of the CPL record holding the file
      */
-    constructor(fileChecksum: string, size: number, fileType: FileType, modified: number, zone: Zones, assetType?: AssetType, origFilename?: string, wrappingKey?: string, referenceChecksum?: string, downloadURL?: string, recordName?: string, isFavorite?: boolean) {
+    constructor(fileChecksum: string, size: number, fileType: FileType, modified: number, zone: Zones, assetType?: AssetType, origFilename?: string, wrappingKey?: string, referenceChecksum?: string, downloadURL?: string, recordName?: string, isFavorite?: boolean, resourceRecordName?: string) {
         this.fileChecksum = fileChecksum;
         this.size = size;
         this.fileType = fileType;
@@ -113,6 +120,7 @@ export class Asset implements PEntity<Asset> {
         this.downloadURL = downloadURL;
         this.recordName = recordName;
         this.isFavorite = isFavorite;
+        this.resourceRecordName = resourceRecordName;
     }
 
     /**
@@ -124,10 +132,11 @@ export class Asset implements PEntity<Asset> {
      * @param origFilename - The original filename, extracted from the parent object
      * @param assetType - If this asset is the original or an edit
      * @param zone - Specifies the zone this asset is belonging to
+     * @param resourceRecordName - The record name of the CPL record holding the file
      * @returns An Asset based on the backend objects
      * @throws An iCPSError, if the asset file descriptor is not supported
      */
-    static fromCPL(asset: AssetID, fileTypeDescriptor: string, fileTypeExt: string, modified: number, origFilename: string, assetType: AssetType, recordName: string, isFavorite: number, zone: string): Asset {
+    static fromCPL(asset: AssetID, fileTypeDescriptor: string, fileTypeExt: string, modified: number, origFilename: string, assetType: AssetType, recordName: string, isFavorite: number, zone: string, resourceRecordName?: string): Asset {
         return new Asset(
             asset.fileChecksum,
             asset.size,
@@ -141,6 +150,7 @@ export class Asset implements PEntity<Asset> {
             asset.downloadURL,
             recordName,
             isFavorite === 1,
+            resourceRecordName,
         );
     }
 

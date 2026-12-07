@@ -101,7 +101,7 @@ The same message is logged as `RuntimeWarning`.
 
 ### Download URLs expired after writing `number` assets, refreshing remote state...
 
-The download URLs, which are part of the fetched metadata, expire after roughly 15 minutes. Large libraries therefore need multiple passes: The remote state is fetched again and the sync continues with the remaining assets. As long as assets were written since the previous refresh, this does not count as a retry.
+The download URLs, which are part of the fetched metadata, expire after roughly 15 minutes. Expired URLs are refreshed right before the download starts. Only if this is not possible (e.g. because an asset was changed or deleted during the sync), the remote state is fetched again and the sync continues with the remaining assets. As long as assets were written since the previous refresh, this does not count as a retry.
 
 ### CloudKit asked to retry `request` after `number`s (retry `n`/10)
 
