@@ -43,6 +43,9 @@ beforeEach(() => {
     //     area: `SHARED`
     // }
 
+    // Pausing the rate limiter would delay retried requests by the real waiting time
+    mockedNetworkManager.pauseRateLimiter = jest.fn<typeof mockedNetworkManager.pauseRateLimiter>();
+
     photos = new iCloudPhotos();
 });
 
@@ -644,9 +647,12 @@ describe.each([
             await expect(photos.performQuery(zone, `recordType`)).resolves.toEqual([`recordA`]);
 
             expect(mockedNetworkManager.mock.history.post).toHaveLength(2);
-            expect(photos.awaitThrottling).toHaveBeenCalledTimes(2);
+            // Once before queueing and once before sending each attempt
+            expect(photos.awaitThrottling).toHaveBeenCalledTimes(4);
             expect(photos._throttledUntil).toBeGreaterThanOrEqual(requestTime + 9000);
             expect(photos._throttledUntil).toBeLessThanOrEqual(Date.now() + 9000);
+            expect(mockedNetworkManager.pauseRateLimiter).toHaveBeenCalledWith(9000);
+            expect(photos._cloudKitQueue.concurrency).toEqual(8);
         });
 
         test(`Fails after the maximum number of retries`, async () => {
@@ -669,6 +675,8 @@ describe.each([
 
             expect(mockedNetworkManager.mock.history.post).toHaveLength(1);
             expect(photos._throttledUntil).toEqual(0);
+            expect(mockedNetworkManager.pauseRateLimiter).not.toHaveBeenCalled();
+            expect(photos._cloudKitQueue.concurrency).toEqual(Infinity);
         });
     });
 
@@ -867,6 +875,97 @@ describe(`Throttling`, () => {
             },
         ])(`$desc`, ({err, expected}) => {
             expect(photos.getRetryAfter(err)).toEqual(expected);
+        });
+    });
+
+    describe(`Throttle`, () => {
+        afterEach(() => {
+            jest.useRealTimers();
+        });
+
+        test(`Pauses requests and limits the concurrency`, () => {
+            jest.useFakeTimers();
+            const now = Date.now();
+
+            photos.throttle(9);
+
+            expect(photos._throttledUntil).toEqual(now + 9000);
+            expect(mockedNetworkManager.pauseRateLimiter).toHaveBeenCalledWith(9000);
+            expect(photos._cloudKitQueue.concurrency).toEqual(8);
+        });
+
+        test(`Lowers the concurrency only once per waiting period`, async () => {
+            jest.useFakeTimers();
+
+            photos.throttle(9);
+            await jest.advanceTimersByTimeAsync(1000);
+            photos.throttle(12);
+
+            expect(photos._throttledUntil).toEqual(Date.now() + 12000);
+            expect(mockedNetworkManager.pauseRateLimiter).toHaveBeenCalledTimes(2);
+            expect(photos._cloudKitQueue.concurrency).toEqual(8);
+        });
+
+        test(`Halves the concurrency after each waiting period, down to 1`, async () => {
+            jest.useFakeTimers();
+            const concurrencies: number[] = [];
+
+            for (let i = 0; i < 6; i++) {
+                photos.throttle(9);
+                concurrencies.push(photos._cloudKitQueue.concurrency);
+                await jest.advanceTimersByTimeAsync(9000);
+            }
+
+            expect(concurrencies).toEqual([8, 4, 2, 1, 1, 1]);
+        });
+    });
+
+    describe(`Send request`, () => {
+        test(`Limits concurrent requests once throttled`, async () => {
+            photos.awaitThrottling = jest.fn<typeof photos.awaitThrottling>()
+                .mockResolvedValue();
+            photos._cloudKitQueue.concurrency = 2;
+
+            let running = 0;
+            let maxRunning = 0;
+            const request = async () => {
+                running++;
+                maxRunning = Math.max(maxRunning, running);
+                await new Promise(resolve => setTimeout(resolve, 10));
+                running--;
+                return `result`;
+            };
+
+            await expect(Promise.all(Array.from({length: 6}, () => photos.sendRequest(request, `request`))))
+                .resolves.toEqual(Array(6).fill(`result`));
+            expect(maxRunning).toEqual(2);
+        });
+
+        test(`Queued requests wait for the throttling period before being sent`, async () => {
+            jest.useFakeTimers();
+            photos._cloudKitQueue.concurrency = 1;
+            const sent: number[] = [];
+            const start = Date.now();
+
+            // The first request is rejected, while the second one is already queued
+            let first = true;
+            const request = async () => {
+                sent.push(Date.now() - start);
+                if (first) {
+                    first = false;
+                    throw HttpError.fromResponse({status: 503, statusText: ``, headers: {}, data: {serverErrorCode: `THROTTLED`, retryAfter: 9}, text: ``, config: {method: `POST`, url: `/query`, fullURL: `/query`, headers: {}, startedAt: 0}});
+                }
+
+                return `result`;
+            };
+
+            const requests = Promise.all([photos.sendRequest(request, `first`), photos.sendRequest(request, `second`)]);
+            await jest.advanceTimersByTimeAsync(9000);
+
+            await expect(requests).resolves.toEqual([`result`, `result`]);
+            expect(sent[0]).toEqual(0);
+            expect(sent.slice(1).every(time => time >= 9000)).toBe(true);
+            jest.useRealTimers();
         });
     });
 

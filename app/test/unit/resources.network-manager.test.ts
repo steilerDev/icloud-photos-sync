@@ -224,6 +224,56 @@ describe(`NetworkManager`, () => {
             expect(networkManager.settleQueue).toHaveBeenCalledWith(networkManager._streamingCCYLimiter);
         });
 
+        describe(`Pause rate limiter`, () => {
+            afterEach(() => {
+                jest.useRealTimers();
+            });
+
+            test(`Pauses queued requests until the time passed`, async () => {
+                jest.useFakeTimers();
+                const job = jest.fn(async () => {});
+
+                networkManager.pauseRateLimiter(9000);
+                const queued = networkManager._rateLimiter.add(job);
+
+                await jest.advanceTimersByTimeAsync(8999);
+                expect(networkManager._rateLimiter.isPaused).toBe(true);
+                expect(job).not.toHaveBeenCalled();
+
+                await jest.advanceTimersByTimeAsync(1);
+                await queued;
+                expect(networkManager._rateLimiter.isPaused).toBe(false);
+                expect(job).toHaveBeenCalledTimes(1);
+            });
+
+            test(`Extends an ongoing pause`, async () => {
+                jest.useFakeTimers();
+
+                networkManager.pauseRateLimiter(5000);
+                await jest.advanceTimersByTimeAsync(1000);
+                networkManager.pauseRateLimiter(9000);
+
+                await jest.advanceTimersByTimeAsync(8999);
+                expect(networkManager._rateLimiter.isPaused).toBe(true);
+
+                await jest.advanceTimersByTimeAsync(1);
+                expect(networkManager._rateLimiter.isPaused).toBe(false);
+            });
+
+            test(`Does not shorten an ongoing pause`, async () => {
+                jest.useFakeTimers();
+
+                networkManager.pauseRateLimiter(9000);
+                networkManager.pauseRateLimiter(1000);
+
+                await jest.advanceTimersByTimeAsync(8999);
+                expect(networkManager._rateLimiter.isPaused).toBe(true);
+
+                await jest.advanceTimersByTimeAsync(1);
+                expect(networkManager._rateLimiter.isPaused).toBe(false);
+            });
+        });
+
         describe(`Settle queue`, () => {
             // beforeAll(() => {
             //     jest.useFakeTimers();
@@ -235,32 +285,34 @@ describe(`NetworkManager`, () => {
 
             test.each([
                 {
-                    queue: new PQueue(),
+                    queue: () => new PQueue(),
                     msg: `Empty queue`,
                 },
                 {
-                    queue: (() => {
+                    queue: () => {
                         const queue = new PQueue({concurrency: 2, autoStart: false});
                         for (let i = 0; i < 10; i++) {
                             void queue.add(() => new Promise(resolve => setTimeout(resolve, 100)));
                         }
 
                         return queue;
-                    })(),
+                    },
                     msg: `Non-Empty queue`,
                 },
                 {
-                    queue: (() => {
+                    queue: () => {
                         const queue = new PQueue({concurrency: 2, autoStart: true});
                         for (let i = 0; i < 10; i++) {
                             void queue.add(() => new Promise(resolve => setTimeout(resolve, 100)));
                         }
 
                         return queue;
-                    })(),
+                    },
                     msg: `Started queue`,
                 },
-            ])(`Settle queue - $msg`, async ({queue}) => {
+            ])(`Settle queue - $msg`, async ({queue: buildQueue}) => {
+                // Built within the test, so its jobs do not run while other tests use fake timers
+                const queue = buildQueue();
                 await networkManager.settleQueue(queue);
 
                 expect(queue.size).toEqual(0);

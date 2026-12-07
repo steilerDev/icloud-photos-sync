@@ -1,4 +1,5 @@
 import {jsonc} from 'jsonc';
+import PQueue from 'p-queue';
 import {ICLOUD_PHOTOS_ERR} from '../../../app/error/error-codes.js';
 import {errorMessage, iCPSError} from '../../../app/error/error.js';
 import {type AlbumAssets, AlbumType} from '../../photos-library/model/album.js';
@@ -60,6 +61,11 @@ const MAX_THROTTLED_RETRIES = 10;
 const DEFAULT_RETRY_AFTER = 10;
 
 /**
+ * The maximum number of concurrent CloudKit requests, once CloudKit asked to retry a request later for the first time - halved whenever CloudKit asks to retry later again after the waiting period, down to 1
+ */
+const THROTTLED_CONCURRENCY = 8;
+
+/**
  * This class holds connection and state with the iCloud Photos Backend and provides functions to access the data stored there
  */
 export class iCloudPhotos {
@@ -72,6 +78,11 @@ export class iCloudPhotos {
      * The point in time (in ms since epoch) until which CloudKit asked to pause requests
      */
     _throttledUntil: number = 0;
+
+    /**
+     * Queue limiting the number of concurrent CloudKit requests. Unlimited, until CloudKit asks to retry a request later - from then on limited for the lifetime of this object, so retried requests are not sent as one burst
+     */
+    _cloudKitQueue: PQueue = new PQueue({concurrency: Infinity});
 
     /**
      * Whether iCloud reported a running indexing job for any zone during the last setup - in this case the remote state might be incomplete
@@ -375,7 +386,7 @@ export class iCloudPhotos {
 
     /**
      * Sends a request to the iCloud Photos Service, retrying it in case CloudKit asks to retry later (e.g. because the client is throttled).
-     * Throttling applies to all requests: While waiting, all other requests sent through this function are paused as well.
+     * Throttling applies to all requests: While waiting, all other requests sent through this function are paused as well, and the number of concurrent requests is lowered (see `throttle`).
      * @param request - A function sending the request
      * @param description - A description of the request, used in log and error messages
      * @returns The response of the request
@@ -385,7 +396,11 @@ export class iCloudPhotos {
         for (let retry = 0; ; retry++) {
             await this.awaitThrottling();
             try {
-                return await request();
+                return await this._cloudKitQueue.add(async () => {
+                    // Requests that were queued while CloudKit asked to retry later must not be sent before the waiting time passed
+                    await this.awaitThrottling();
+                    return request();
+                });
             } catch (err) {
                 const retryAfter = this.getRetryAfter(err);
                 if (retryAfter === undefined || retry >= MAX_THROTTLED_RETRIES) {
@@ -393,8 +408,32 @@ export class iCloudPhotos {
                 }
 
                 Resources.logger(this).warn(`CloudKit asked to retry ${description} after ${retryAfter}s (retry ${retry + 1}/${MAX_THROTTLED_RETRIES})`);
-                this._throttledUntil = Math.max(this._throttledUntil, Date.now() + (retryAfter * 1000));
+                this.throttle(retryAfter);
             }
+        }
+    }
+
+    /**
+     * Pauses all CloudKit requests for the given time and, once per waiting period, lowers the number of concurrent CloudKit requests
+     * The metadata rate limiter is paused as well, so requests that are already queued there are not sent while waiting
+     * @param retryAfter - The time in seconds CloudKit asked to wait
+     */
+    throttle(retryAfter: number) {
+        // Requests that were already sent when the waiting period started are answered within the same period - only a request rejected after the period lowers the concurrency again
+        const newThrottlingPeriod = Date.now() >= this._throttledUntil;
+        this._throttledUntil = Math.max(this._throttledUntil, Date.now() + (retryAfter * 1000));
+        Resources.network().pauseRateLimiter(retryAfter * 1000);
+
+        if (!newThrottlingPeriod) {
+            return;
+        }
+
+        const concurrency = this._cloudKitQueue.concurrency === Infinity
+            ? THROTTLED_CONCURRENCY
+            : Math.max(1, Math.floor(this._cloudKitQueue.concurrency / 2));
+        if (concurrency !== this._cloudKitQueue.concurrency) {
+            Resources.logger(this).info(`Limiting concurrent CloudKit requests to ${concurrency}`);
+            this._cloudKitQueue.concurrency = concurrency;
         }
     }
 

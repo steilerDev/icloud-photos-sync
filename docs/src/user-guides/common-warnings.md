@@ -105,7 +105,7 @@ The download URLs, which are part of the fetched metadata, expire after roughly 
 
 ### CloudKit asked to retry `request` after `number`s (retry `n`/10)
 
-The iCloud backend is throttling the application. All metadata requests are paused for the requested time. If the same request is throttled more than 10 times, it fails and the sync is [retried](#detected-error-during-sync). If this happens regularly, consider lowering the [metadata rate](cli.md#metadata-rate).
+The iCloud backend is throttling the application. All metadata requests are paused for the requested time. From then on, the application sends fewer requests at the same time (at most 8, halved every time the backend throttles again, down to 1), and logs `Limiting concurrent CloudKit requests to ${number}`. If the same request is throttled more than 10 times, it fails and the sync is [retried](#detected-error-during-sync). If this happens regularly, consider lowering the [metadata rate](cli.md#metadata-rate).
 
 This message is only written to the log file.
 
